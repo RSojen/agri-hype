@@ -110,45 +110,55 @@ class HyperPreProcessor:
         self.data_list = self.data_list
         print(f"Found {len(self.data_list)} images to preprocess...")
 
-    def get_mask_hierarchy(
-        self, masks: torch.Tensor, threshold: float = 0.5
-    ) -> Tuple[Dict, List, List]:
-        """
-        Function that creates and stores hierarchies of masks
-        in a parent, child manner.
+    def get_hierarchy_plant(self, masks: torch.Tensor, plant_id: str, hierarchy_dict: Dict,threshold: float = 0.5) -> Tuple[Dict, List, List]:
+    """
+    This function returns a hierarhcy of SAM masks based on mask area within a specific plant in the scene graph
+    
+    :param self: Description
+    :param masks: CLIP masks for the SAM segments within each plant
+    :type masks: torch.Tensor
+    :param hierarchy_dict: global scene graph descriptions stored as lists of parents and children for each node in the scene graph
+    :param threshold: Description
+    :type threshold: float
+    :return: Description
+    :rtype: Tuple[Dict, List, List]
+    """
 
-        """
+    #masks within a specific plant
+    num_masks = len(masks)
+    masks_area = torch.zeroes(num_masks)
 
-        hierarchy_dict = {}
-        n_masks = len(masks)
-        masks_area = torch.zeros(n_masks)
-        for i in range(n_masks):
-            masks_area[i] = masks[i].sum()
+    for i in range(num_masks):
+        masks_area[i] = masks[i].sum() #pixel count?
 
-        mask_ids_sorted = torch.argsort(masks_area, dim=0)  # doesn't contain -1
-        non_over_lap_p = []
-        remove_list = []
-        for current_idx, j in enumerate(mask_ids_sorted):
-            j = j.item()
+    mask_ids_sorted = torch.argsort(masks_area, dim=0)  # doesn't contain -1
+    non_over_lap_p = []
+    remove_list = []
 
-            if j in remove_list:  # skip this mask, already removed
+
+    #masks inside plants are ordered
+    for current_idx, j in enumerate(mask_ids_sorted):
+        j = j.item()
+        graph_index = plant_id + "_" + j
+
+        if j in remove_list:  # skip this mask, already removed
                 continue
 
-            if str(j) not in hierarchy_dict:
-                hierarchy_dict[str(j)] = {"parents": [], "children": []}
+        if str(j) not in hierarchy_dict:
+                hierarchy_dict[graph_index] = {"parents": [], "children": []}
 
-            for i in mask_ids_sorted[
+        for i in mask_ids_sorted[
                 current_idx + 1 :
-            ]:  # mask idx are sorted by area -> only need to check the ones afterwards
-                i = i.item()
+        ]:  # mask idx are sorted by area -> only need to check the ones afterwards
+            i = i.item()
 
-                # check if duplicates with curent mask j or any assigned parents masks
-                # if almost same mask remove one.
-                # for now we keep smaller one, we compare with mask at hand and with already assigned parents
-                # otherwise it could be that it will be in general removed form the dict but is still assigned as parents somewhere
-                to_check_for_duplicates = [p for p in hierarchy_dict[str(j)]["parents"]]
-                to_check_for_duplicates.append(j)
-                for p in to_check_for_duplicates:
+            # check if duplicates with curent mask j or any assigned parents masks
+            # if almost same mask remove one.
+            # for now we keep smaller one, we compare with mask at hand and with already assigned parents
+            # otherwise it could be that it will be in general removed form the dict but is still assigned as parents somewhere
+            to_check_for_duplicates = [p for p in hierarchy_dict[graph_index]["parents"]]
+            to_check_for_duplicates.append(j)
+            for p in to_check_for_duplicates:
                     overlap = (masks[i] * masks[p]).sum()
 
                     iou = overlap / ((masks[i] + masks[p]) > 0).sum()
@@ -159,20 +169,20 @@ class HyperPreProcessor:
                             remove_list.append(i)
                         # stop and continue for loop
                         break
-                if i in remove_list:  # skip this mask, already removed
+            if i in remove_list:  # skip this mask, already removed
                     continue
 
-                # add to parent if mask i entails child mask j
-                overlap = (masks[i] * masks[j]).sum()
-                c_mask_size = masks[j].sum()
-                overlap_ratio = overlap / c_mask_size
-                if (
+            # add to parent if mask i entails child mask j
+            overlap = (masks[i] * masks[j]).sum()
+            c_mask_size = masks[j].sum()
+            overlap_ratio = overlap / c_mask_size
+            if (
                     overlap_ratio > threshold
                 ):  # only if actually a parent not due to edge pixel
-                    hierarchy_dict[str(j)]["parents"].append(i)
+                    hierarchy_dict[graph_index]["parents"].append(i)
                     # sanity check  - previous parent must also be included in this parent
                     # this will sometimes fail due to wobbly masks etc. - we ignore this but save those issues in a seperate json
-                    current_parents = hierarchy_dict[str(j)]["parents"]
+                    current_parents = hierarchy_dict[graph_index]["parents"]
                     if len(current_parents) > 1:
                         overlap = (
                             masks[current_parents[-1]] * masks[current_parents[-2]]
@@ -189,10 +199,11 @@ class HyperPreProcessor:
 
                     # assign mask as child to parent mask
                     if str(i) not in hierarchy_dict:
-                        hierarchy_dict[str(i)] = {"parents": [], "children": []}
-                    hierarchy_dict[str(i)]["children"].append(
+                        hierarchy_dict[graph_index] = {"parents": [], "children": []}
+                    hierarchy_dict[graph_index]["children"].append(
                         j
                     )  # already sorted ascending
+
 
         # clean hierarchies from this clusters
         for idx in remove_list:
@@ -204,7 +215,27 @@ class HyperPreProcessor:
                 if idx in hierarchy_dict[k]["children"]:
                     hierarchy_dict[k]["children"].remove(idx)
 
+
+        #check for masks without parent nodes, these must be plants
+        for key in hierarchy_dict:
+             if hierarchy_dict[key]["parents"] is None:
+                  #assign the relevant scene graph plant node 
+                  hierarchy_dict[key]["parents"].append()
+
+
         return hierarchy_dict, remove_list, non_over_lap_p
+    
+
+def preprocess():
+    """
+    This function handles the extraction of sub-graphs for each plant mask per image based on the prexisting scene graph hierarchy
+    """
+    for image in image_list:
+         #for each image, extract the plant masks and the SAM segments within the masks
+         image_crops = []
+         for crop in plant_crops:
+              #add the smaller SAM segments within the plant to the graph
+              get_hierarchy_plant(crop)
 
     def extract_masks_semanticsam(self):
         sam_kwargs_str = json.dumps(
